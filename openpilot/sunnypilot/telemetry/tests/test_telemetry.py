@@ -387,3 +387,13 @@ def test_no_broker_no_transmit():
   for _ in range(3):
     d.step()
   assert io.sent == [] and io.diag_requests == []
+
+
+def test_parse_dids():
+  from openpilot.sunnypilot.telemetry.did_sweep import parse_dids
+  assert parse_dids("0x0100-0x0102,0xf45b,0x0101") == [0x100, 0x101, 0x102, 0xF45B]
+  heads = parse_dids("heads")
+  assert len(heads) == 4096 and heads[:17] == [*range(16), 0x100] and heads[-1] == 0xFF0F
+  import argparse
+  with pytest.raises(argparse.ArgumentTypeError):
+    parse_dids("0x10000")

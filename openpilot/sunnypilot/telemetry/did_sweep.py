@@ -31,6 +31,19 @@ def parse_range(s: str) -> range:
   return range(lo_i, (int(hi, 0) if hi else lo_i) + 1)
 
 
+def parse_dids(s: str) -> list[int]:
+  """Comma-separated DIDs/ranges, e.g. 0x0100-0x01ff,0xf45b. 'heads' = first 16 DIDs of every 0x100 block."""
+  out: set[int] = set()
+  for part in s.split(","):
+    if part.strip() == "heads":
+      out.update(b << 8 | i for b in range(256) for i in range(16))
+    else:
+      out.update(parse_range(part.strip()))
+  if not out or min(out) < 0 or max(out) > 0xFFFF:
+    raise argparse.ArgumentTypeError("DIDs must be within 0x0000-0xffff")
+  return sorted(out)
+
+
 class PandaLink:
   """Owns the panda while openpilot is stopped: ELM327 with OBD multiplexing, power save off, heartbeats."""
   def __init__(self):
@@ -104,7 +117,7 @@ def key(rec: dict) -> tuple:
   return rec["bus"], rec["tx"], rec["did"]
 
 
-def sweep(link: PandaLink, bus: int, tx: int, rx: int, dids: range, out: str, rate: float, timeout: float,
+def sweep(link: PandaLink, bus: int, tx: int, rx: int, dids: list[int], out: str, rate: float, timeout: float,
           max_timeouts: int) -> None:
   # resume: skip DIDs that already have an answer (positive, NRC or error); timeouts are retried
   done = {key(r) for r in load_jsonl(out) if "timeout" not in r}
@@ -177,7 +190,7 @@ def main(argv=None) -> None:
   s.add_argument("--bus", type=int, default=1)
   s.add_argument("--tx", type=lambda x: int(x, 0), required=True)
   s.add_argument("--rx", type=lambda x: int(x, 0), required=True)
-  s.add_argument("--dids", type=parse_range, default=parse_range("0x0000-0xffff"))
+  s.add_argument("--dids", type=parse_dids, default=parse_dids("0x0000-0xffff"), help="e.g. heads,0xf400-0xf4ff")
   s.add_argument("--out", required=True)
   s.add_argument("--rate", type=float, default=20)
   s.add_argument("--timeout", type=float, default=0.2)
