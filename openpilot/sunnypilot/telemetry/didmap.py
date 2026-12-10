@@ -43,8 +43,8 @@ class Config:
   mqtt: MqttConfig
   dids: list[DidEntry]
   device_name: str = "sunnypilot telemetry"
-  poll_interval_s: float = 60.0
-  max_backoff_s: float = 1800.0
+  poll_interval_s: float = 30.0  # retry interval until the arrival snapshot succeeds
+  window_s: float = 900.0  # give up on the snapshot this long after the car turned off
   listen_s: float = 3.0
   request_timeout_s: float = 0.5
 
@@ -121,6 +121,9 @@ def parse_config(raw) -> Config:
   """raw is the already-decoded JSON param (dict). Raises ValueError with a readable message."""
   if not isinstance(raw, dict):
     raise ValueError("config must be a JSON object")
+  unknown = set(raw) - {"mqtt", "dids", "device_name", "poll_interval_s", "window_s", "listen_s", "request_timeout_s"}
+  if unknown:
+    raise ValueError(f"unknown keys {sorted(unknown)}")
   m = raw.get("mqtt")
   if not isinstance(m, dict) or not isinstance(m.get("host"), str) or not m["host"]:
     raise ValueError("mqtt.host is required")
@@ -141,6 +144,8 @@ def parse_config(raw) -> Config:
   names = [d.name for d in dids]
   if len(set(names)) != len(names):
     raise ValueError("dids: names must be unique")
+  if RESERVED_NAMES & set(names):
+    raise ValueError(f"dids: names {sorted(RESERVED_NAMES)} are reserved")
 
   def num(k, default, lo):
     v = raw.get(k, default)
@@ -149,7 +154,7 @@ def parse_config(raw) -> Config:
     return float(v)
 
   return Config(mqtt=mqtt, dids=dids, device_name=str(raw.get("device_name", "sunnypilot telemetry")),
-                poll_interval_s=num("poll_interval_s", 60, 10), max_backoff_s=num("max_backoff_s", 1800, 10),
+                poll_interval_s=num("poll_interval_s", 30, 10), window_s=num("window_s", 900, 60),
                 listen_s=num("listen_s", 3, 0.5), request_timeout_s=num("request_timeout_s", 0.5, 0.05))
 
 
@@ -175,14 +180,16 @@ def state_topic(cfg: Config, name: str) -> str:
   return f"{cfg.mqtt.prefix}/{name}"
 
 
-STATUS_NAME = "poll_status"  # extra text sensor: ok / no_response / bus_asleep / error
+STATUS_NAME = "poll_status"  # extra text sensor: ok / no_response / bus_asleep / error / window_expired
+SNAPSHOT_TIME_NAME = "snapshot_time"  # extra timestamp sensor: when the published values were read
+RESERVED_NAMES = {STATUS_NAME, SNAPSHOT_TIME_NAME}
 
 
 def discovery(cfg: Config) -> list[tuple[str, dict]]:
   device = {"identifiers": [cfg.mqtt.prefix], "name": cfg.device_name, "manufacturer": "sunnypilot"}
+  sensors = [(e.name, e) for e in cfg.dids] + [(STATUS_NAME, None), (SNAPSHOT_TIME_NAME, None)]
   out = []
-  for e in [*cfg.dids, None]:
-    name = e.name if e else STATUS_NAME
+  for name, e in sensors:
     payload = {
       "name": name.replace("_", " "),
       "unique_id": f"{cfg.mqtt.prefix}_{name}",
@@ -191,10 +198,11 @@ def discovery(cfg: Config) -> list[tuple[str, dict]]:
       "device": device,
     }
     if e is not None and e.map is None:
-      for k, v in (("unit_of_measurement", e.unit), ("device_class", e.device_class), ("state_class", e.state_class)):
-        if v:
-          payload[k] = v
+      extras = {"unit_of_measurement": e.unit, "device_class": e.device_class, "state_class": e.state_class}
     elif e is None:
-      payload["entity_category"] = "diagnostic"
+      extras = {"entity_category": "diagnostic", "device_class": "timestamp" if name == SNAPSHOT_TIME_NAME else None}
+    else:
+      extras = {}
+    payload.update({k: v for k, v in extras.items() if v})
     out.append((f"{cfg.mqtt.discovery_prefix}/sensor/{cfg.mqtt.prefix}/{name}/config", payload))
   return out

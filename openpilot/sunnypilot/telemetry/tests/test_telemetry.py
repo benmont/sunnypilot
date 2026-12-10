@@ -84,8 +84,8 @@ def config(**over):
   cfg = {
     "mqtt": {"host": "ha.local", "username": "u", "password": "p"},
     "device_name": "Pacifica",
-    "poll_interval_s": 60,
-    "max_backoff_s": 600,
+    "poll_interval_s": 30,
+    "window_s": 600,
     "dids": [
       {"name": "hv_soc", "tx": "0x7e4", "rx": "0x7ec", "did": "0x4801", "len": 2, "scale": 0.01, "unit": "%",
        "device_class": "battery", "state_class": "measurement"},
@@ -120,7 +120,8 @@ def test_parse_did_rejects(bad):
 
 
 def test_parse_config_rejects():
-  for bad in (None, {}, config(mqtt={}), config(dids=[]), config(poll_interval_s=1),
+  for bad in (None, {}, config(mqtt={}), config(dids=[]), config(poll_interval_s=1), config(max_backoff_s=600),
+              config(dids=[{**config()["dids"][0], "name": "snapshot_time"}]),
               config(dids=[config()["dids"][0], config()["dids"][0]])):
     with pytest.raises(ValueError):
       parse_config(bad)
@@ -276,6 +277,7 @@ def test_poll_publishes_and_releases_tx():
   assert mq.last("sunnypilot_telemetry/poll_status") == "ok"
   assert mq.last("sunnypilot_telemetry/availability") == "online"
   assert io.diag_requests == [True, False] and not io.diag
+  assert d.state == "snapshot_done"
   assert all(check_tx(a, d) is None for a, d, _ in io.sent)
 
 
@@ -298,21 +300,49 @@ def test_custom_rx_offset():
   assert mq.last("sunnypilot_telemetry/x") == "5"
 
 
-def test_no_response_backs_off_and_skips_silent_ecu():
+def test_no_response_retries_within_window_then_gives_up():
   d, io, mq, clock = make({})
   d.step()
   assert mq.last("sunnypilot_telemetry/poll_status") == "no_response"
   assert len(io.sent) == 1  # second DID on the same silent ECU skipped
-  intervals = []
-  for _ in range(6):
-    clock.t = d.next_poll
+  while clock.t - 1000.0 <= 600:  # window_s
+    clock.t = max(clock.t + 1, d.next_poll)
     d.step()
-    intervals.append(d.interval)
-  assert intervals == [240, 480, 600, 600, 600, 600]
+  assert d.state == "window_expired"
+  assert mq.last("sunnypilot_telemetry/poll_status") == "window_expired"
+  sent = len(io.sent)
+  assert sent <= 600 // 30 + 2  # one request per retry, bounded by the window
   io.responses = {(0x7e4, 0x4801): bytes([1, 2])}
-  clock.t = d.next_poll
+  for _ in range(5):
+    clock.t += 60
+    d.step()
+  assert len(io.sent) == sent  # nothing after the window, even if the car would now answer
+
+
+def test_one_snapshot_per_arrival():
+  d, io, mq, clock = make({(0x7e4, 0x4801): bytes([0x1F, 0x40]), (0x7e4, 0x4802): bytes([2])})
   d.step()
-  assert d.interval == 60
+  assert d.state == "snapshot_done"
+  assert mq.last("sunnypilot_telemetry/snapshot_time").endswith("+00:00")
+  sent = len(io.sent)
+  for _ in range(20):
+    clock.t += 120
+    d.step()
+  assert len(io.sent) == sent and mq.connected  # no more polling; stays online
+  io.ignition = True  # drive...
+  d.step()
+  io.ignition = False  # ...and arrive again: a new snapshot
+  d.step()
+  assert len(io.sent) == 2 * sent and d.state == "snapshot_done"
+
+
+def test_no_broker_no_transmit_and_window_still_runs():
+  d, io, mq, clock = make({(0x7e4, 0x4801): bytes([1, 2])})
+  mq.connect = lambda: (_ for _ in ()).throw(OSError("away from home"))
+  for _ in range(30):
+    clock.t += 30
+    d.step()
+  assert io.sent == [] and d.state == "window_expired"
 
 
 def test_bus_asleep_never_transmits():
@@ -385,14 +415,6 @@ def test_unexpected_reply_does_not_kill_daemon():
   d.step()
   assert mq.last("sunnypilot_telemetry/charge_state") == "charging"  # next DID still polled
   assert io.diag_requests == [True, False]
-
-
-def test_no_broker_no_transmit():
-  d, io, mq, _ = make({(0x7e4, 0x4801): bytes([1, 2])})
-  mq.connect = lambda: (_ for _ in ()).throw(OSError("unreachable"))
-  for _ in range(3):
-    d.step()
-  assert io.sent == [] and io.diag_requests == []
 
 
 def test_parse_dids():

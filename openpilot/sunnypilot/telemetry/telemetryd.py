@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offroad telemetry: while ignition is off, poll UDS DIDs (service 0x22, default session) and publish to MQTT.
+"""Offroad telemetry: one UDS DID snapshot (service 0x22, default session) per arrival at home, published to MQTT.
 
 Started by the manager only offroad and with OffroadTelemetryEnabled set. Ignition is checked from raw pandaStates
 before every CAN frame; pandad independently drops back to NO_OUTPUT on raw ignition (pandad.cc send_panda_states).
@@ -11,17 +11,18 @@ import json
 import logging
 import signal
 import time
+from datetime import UTC, datetime
 
 from opendbc.car.uds import MessageTimeoutError, NegativeResponseError, UdsClient
 from openpilot.sunnypilot.telemetry.diag import ReadOnlyCan, TxBlocked
-from openpilot.sunnypilot.telemetry.didmap import (STATUS_NAME, Config, availability_topic, decode, discovery,
-                                                  parse_config, state_topic)
+from openpilot.sunnypilot.telemetry.didmap import (SNAPSHOT_TIME_NAME, STATUS_NAME, Config, availability_topic, decode,
+                                                  discovery, parse_config, state_topic)
 from openpilot.sunnypilot.telemetry.mqtt import MqttClient, MqttError
 
 DIAG_REQUEST_PARAM = "OffroadDiagRequest"
 CONFIG_PARAM = "OffroadTelemetryConfig"
 DIAG_READY_TIMEOUT_S = 2.0
-MQTT_RETRY_MAX_S = 300.0
+MQTT_RETRY_MAX_S = 30.0  # arrival: Wi-Fi comes up within the snapshot window
 
 
 class PandadIO:
@@ -88,8 +89,9 @@ class Telemetryd:
     self.cfg, self.io, self.mqtt = cfg, io, mqtt
     self.log = log or logging.getLogger("telemetryd")
     self.clock, self.sleep = clock, sleep
-    self.interval = cfg.poll_interval_s
     self.next_poll = 0.0
+    self.window_start: float | None = None  # set when the car is seen off; one snapshot per off period
+    self.done = False
     self.mqtt_retry_s = 10.0
     self.next_mqtt = 0.0
     self.last_ping = 0.0
@@ -182,36 +184,50 @@ class Telemetryd:
       self.mqtt.disconnect()
 
   def step(self) -> None:
-    """One 10 Hz iteration of the main loop."""
+    """One 10 Hz iteration of the main loop: take one snapshot per car-off period, then just stay connected."""
     if self.io.unsafe():
       if self.state != "idle_ignition":
         self.go_idle()
         self.set_state("idle_ignition")
-      self.next_poll = 0.0
-      self.interval = self.cfg.poll_interval_s
+      self.next_poll, self.window_start, self.done = 0.0, None, False
       return
 
-    self.ensure_mqtt()
     now = self.clock()
-    if now >= self.next_poll and self.mqtt.connected:  # no broker (e.g. parked away from wifi): don't transmit
+    if self.window_start is None:
+      self.window_start = now
+    in_window = now - self.window_start <= self.cfg.window_s
+    if in_window or self.done:
+      self.ensure_mqtt()
+
+    if not self.done and in_window and now >= self.next_poll and self.mqtt.connected:  # broker = at home
       try:
         status, values = self.poll()
       except TxBlocked as ex:  # ignition came on mid-burst
         self.log.warning(f"telemetryd: burst aborted: {ex}")
         return
       self.publish(status, values)
-      if status == "no_response":
-        self.interval = min(self.interval * 2, self.cfg.max_backoff_s)
-      else:
-        self.interval = self.cfg.poll_interval_s
-      self.next_poll = self.clock() + self.interval
-      self.set_state(status, values=len(values), next_poll_s=round(self.interval))
+      self.next_poll = self.clock() + self.cfg.poll_interval_s
+      self.done = status == "ok"
+      if self.done:
+        self.publish_snapshot_time()
+      self.set_state("snapshot_done" if self.done else status, values=len(values))
+    elif not self.done and not in_window:
+      if self.state != "window_expired":
+        self.publish("window_expired", {})
+        self.set_state("window_expired")
     elif self.mqtt.connected and now - self.last_ping > self.mqtt.keepalive / 2:
       try:
         self.mqtt.ping()
         self.last_ping = now
       except MqttError as ex:
         self.log.warning(f"telemetryd: mqtt ping failed: {ex}")
+
+  def publish_snapshot_time(self) -> None:
+    try:
+      self.mqtt.publish(state_topic(self.cfg, SNAPSHOT_TIME_NAME), datetime.now(UTC).isoformat(timespec="seconds"),
+                        retain=True)
+    except MqttError as ex:
+      self.log.warning(f"telemetryd: mqtt publish failed: {ex}")
 
 
 def _raise_interrupt(*_):
