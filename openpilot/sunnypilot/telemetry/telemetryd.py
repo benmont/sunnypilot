@@ -3,8 +3,9 @@
 
 Started by the manager only offroad and with OffroadTelemetryEnabled set. Ignition is checked from raw pandaStates
 before every CAN frame; pandad independently drops back to NO_OUTPUT on raw ignition (pandad.cc send_panda_states).
-On ignition the daemon releases TX, marks itself offline and idles until ignition is off again or it is stopped:
-exiting would make the manager respawn it every tick while OffroadMode keeps `started` false.
+On ignition the daemon releases TX, marks itself offline and idles until ignition is off again or it is stopped.
+It doesn't exit: the manager never restarts an exited process (process.py start()) until `started` toggles, which
+never happens when driving with OffroadMode, so telemetry would stay dead until the next onroad cycle.
 """
 import json
 import logging
@@ -134,9 +135,11 @@ class Telemetryd:
           self.log.warning(f"telemetryd: {e.name} {e.tx:#x}/{e.did:#06x} NRC {ex.error_code:#04x}")
         except MessageTimeoutError:
           silent.add((e.bus, e.tx))
-        except ValueError as ex:  # bad DID echo or payload too short for the map entry
+        except TxBlocked:
+          raise
+        except Exception as ex:  # bad DID echo, short payload, wrong SID, ISO-TP framing from a stray frame, ...
           responded = True
-          self.log.warning(f"telemetryd: {e.name}: {ex}")
+          self.log.warning(f"telemetryd: {e.name}: {type(ex).__name__}: {ex}")
       status = "ok" if values else ("error" if responded else "no_response")
       return status, values
     finally:
@@ -190,7 +193,7 @@ class Telemetryd:
 
     self.ensure_mqtt()
     now = self.clock()
-    if now >= self.next_poll:
+    if now >= self.next_poll and self.mqtt.connected:  # no broker (e.g. parked away from wifi): don't transmit
       try:
         status, values = self.poll()
       except TxBlocked as ex:  # ignition came on mid-burst
@@ -226,10 +229,8 @@ def main() -> None:
   try:
     cfg = parse_config(params.get(CONFIG_PARAM))
   except ValueError as ex:
-    # idle instead of exiting, or the manager would respawn us every tick
-    cloudlog.error(f"telemetryd: invalid {CONFIG_PARAM}: {ex}")
-    while True:
-      time.sleep(60)
+    cloudlog.error(f"telemetryd: invalid {CONFIG_PARAM}: {ex}")  # not restarted until the enable param or offroad state toggles
+    return
 
   io = PandadIO(params)
   m = cfg.mqtt

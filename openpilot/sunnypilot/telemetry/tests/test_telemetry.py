@@ -365,3 +365,25 @@ def test_sweep_diff(tmp_path, capsys):
   assert changes["0x0005"]["b"] is None
   summary(str(a))
   assert "nrc 0x31" in capsys.readouterr().out
+
+
+def test_unexpected_reply_does_not_kill_daemon():
+  d, io, mq, _ = make({(0x7e4, 0x4802): bytes([2])})
+  real_send = io.can_send
+
+  def send(addr, dat, bus):
+    real_send(addr, dat, bus)
+    if dat[1] == 0x22 and dat[2:4] == b"\x48\x01":
+      io.rx.append((addr + 8, sf(0x63, 0x48, 0x01, 0x00), bus))  # wrong positive SID
+  io.can_send = send
+  d.step()
+  assert mq.last("sunnypilot_telemetry/charge_state") == "charging"  # next DID still polled
+  assert io.diag_requests == [True, False]
+
+
+def test_no_broker_no_transmit():
+  d, io, mq, _ = make({(0x7e4, 0x4801): bytes([1, 2])})
+  mq.connect = lambda: (_ for _ in ()).throw(OSError("unreachable"))
+  for _ in range(3):
+    d.step()
+  assert io.sent == [] and io.diag_requests == []

@@ -22,14 +22,14 @@ Known limits:
 
 ### How a poll works
 
-1. Check that ignition is off and bus 0 is awake (any frame within `listen_s`).
+1. Check that ignition is off, the MQTT broker is connected (no point transmitting otherwise), and bus 0 is awake (any frame within `listen_s`).
 2. Set the `OffroadDiagRequest` param. pandad then switches the panda to ELM327 safety param 0 (bus 1 muxed to the OBD port) and turns power save off.
 3. Wait until `pandaStates` shows `elm327`, param 0 and power save off (up to 2 s).
 4. Read each DID with `opendbc.car.uds.UdsClient` over `sendcan`/`can`.
 5. Remove the param. pandad puts the panda back in `NO_OUTPUT` with power save on.
 6. Publish to MQTT. Back off if nothing answered.
 
-If ignition turns on, the daemon releases TX, publishes `offline` and disconnects from MQTT. It then idles, sending nothing, until ignition goes off again or the manager stops it. It idles rather than exiting because `OffroadMode` keeps `started` false while driving, and an exited process would be respawned every manager tick. If card starts and takes over `sendcan`, the daemon gets `MultiplePublishersError` and exits.
+If ignition turns on, the daemon releases TX, publishes `offline` and disconnects from MQTT. It then idles, sending nothing, until ignition goes off again or the manager stops it. It idles rather than exiting because the manager doesn't restart an exited process until `started` toggles. With `OffroadMode` on, `started` never toggles while driving, so an exit would leave telemetry dead until the next real onroad cycle. If card starts and takes over `sendcan`, the daemon gets `MultiplePublishersError` and exits.
 
 ## Params
 
