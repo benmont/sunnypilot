@@ -19,7 +19,7 @@ It was built for a 2021 Chrysler Pacifica Hybrid on a comma 3X, with an OBD cabl
 Known limits:
 - pandad samples ignition at 10 Hz, so a diagnostic frame already queued on `sendcan` can still reach the bus up to about 100 ms after ignition turns on. These are read-only frames only.
 - `ignitionLine` comes from the harness ignition line. Confirm it in step 2 of the manual test.
-- On the Pacifica the comma appeared to lose power a few minutes after the car's network went to sleep (observed once while charging; not yet confirmed from the device's boot log). The snapshot window is sized for the minutes right after parking.
+- On the Pacifica the comma went offline about 45 minutes after the car was turned off while charging (observed once; cause not confirmed, since the device keeps no log from the previous boot). The snapshot window is sized for the minutes right after parking.
 
 ### How the arrival snapshot works
 
