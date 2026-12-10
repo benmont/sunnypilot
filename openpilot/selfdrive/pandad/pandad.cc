@@ -198,14 +198,24 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 
-  bool power_save_desired = !ignition_local;
+  // fork: offroad telemetry (sunnypilot/telemetry). Diagnostic-only TX (ELM327, bus 1 muxed to OBD) while requested and
+  // the car is off. Gated on the raw ignition bits: ignition_local is masked by OffroadMode.
+  static Params offroad_diag_params;
+  const bool ignition_raw = (health.flags_pkt & (HEALTH_FLAG_IGNITION_LINE | HEALTH_FLAG_IGNITION_CAN)) != 0U;
+  const bool offroad_diag = !ignition_raw && !is_onroad && offroad_diag_params.getBool("OffroadDiagRequest");
+
+  bool power_save_desired = !ignition_local && !offroad_diag;
   if (((health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U) != power_save_desired) {
     panda->set_power_saving(power_save_desired);
   }
 
   // set safety mode to NO_OUTPUT when car is off or we're not onroad. ELM327 is an alternative if we want to leverage athenad/connect
   bool should_close_relay = !ignition_local || !is_onroad;
-  if (should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
+  if (offroad_diag) {
+    if ((health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::ELM327)) || (health.safety_param_pkt != 0U)) {
+      panda->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 0U);
+    }
+  } else if (should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 

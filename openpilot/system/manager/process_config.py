@@ -185,6 +185,11 @@ procs += [
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]
 
+# fork: offroad telemetry (sunnypilot/telemetry). The daemon checks raw ignition itself; `started` is not ignition.
+procs += [PythonProcess("telemetryd", "openpilot.sunnypilot.telemetry.telemetryd",
+                        and_(only_offroad, lambda started, params, CP: params.get_bool("OffroadTelemetryEnabled")),
+                        enabled=not PC)]
+
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):
   procs += [PythonProcess("sunnylink_uploader", "openpilot.sunnypilot.sunnylink.uploader", use_sunnylink_uploader_shim)]
 
