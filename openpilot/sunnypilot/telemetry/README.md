@@ -114,12 +114,17 @@ MQTT topics (all retained):
 
 ## Finding DIDs: `did_sweep.py`
 
-Run this over SSH with openpilot stopped and ignition off. The script refuses to start while pandad runs or ignition is on, and stops if ignition turns on. It sends its own panda heartbeats, puts the panda in ELM327 param 0 with power save off, and restores `noOutput` and power save on exit.
+Run this over SSH with openpilot stopped and ignition off, with the car awake (plugged in, or within a few minutes of shutting it off, doors opened). Asleep modules don't answer. Install this branch as `/data/openpilot` and boot it once first, so the panda firmware matches the panda Python library. The script refuses to start while pandad runs or ignition is on, and stops if ignition turns on. It sends its own panda heartbeats, puts the panda in ELM327 param 0 with power save off, and restores `noOutput` and power save on exit.
 
 ```sh
-tmux kill-server   # or otherwise stop openpilot
+tmux kill-server                      # stops openpilot; `pidof pandad` should now print nothing
+tmux new -s sweep                     # run inside tmux so a dropped SSH session doesn't kill a long sweep
 cd /data/openpilot
-T=openpilot/sunnypilot/telemetry/did_sweep.py
+export PYTHONPATH=/data/openpilot     # the launch script sets this for openpilot, not for your SSH shell
+T="-m openpilot.sunnypilot.telemetry.did_sweep"
+
+# 0. Identify a module: standard identification DIDs (part number F187, system name F197, ...), ~10 s
+python3 $T sweep --bus 1 --tx 0x7e2 --rx 0x7ea --dids 0xf180-0xf1ff --out /data/id_7e2.jsonl
 
 # 1. Find which modules answer: 0x700-0x7FF and 0x18DA00F1-0x18DAFFF1, one address at a time
 python3 $T discover --bus 1 --out /data/ecus_bus1.json
@@ -134,6 +139,8 @@ python3 $T sweep --bus 1 --tx 0x7e4 --rx 0x7ec --out /data/bpcm_unplugged.jsonl
 python3 $T sweep --bus 1 --tx 0x7e4 --rx 0x7ec --out /data/bpcm_charging.jsonl
 python3 $T diff /data/bpcm_unplugged.jsonl /data/bpcm_charging.jsonl
 python3 $T summary /data/bpcm_charging.jsonl              # counts of positive answers and NRCs (0x31, 0x33, 0x7F, ...)
+
+sudo reboot                                               # restart openpilot when done
 ```
 
 Each JSONL record has `t` (unix time), `bus`, `tx`, `rx` and `did`, plus one of `data` (hex), `nrc`, `timeout` or `error`. On resume, DIDs that timed out are retried. The sweep stops after `--max-timeouts` timeouts in a row (default 20), which usually means the module went to sleep or the `rx` is wrong.

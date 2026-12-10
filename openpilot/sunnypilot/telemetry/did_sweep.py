@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """DID sweep over a direct panda connection. Read-only: UDS 0x3E / 0x22 in the default session only.
 
-Run over SSH with openpilot stopped (tmux kill-server, or `pkill -f openpilot`), ignition OFF:
-  did_sweep.py discover --bus 1 --out ecus.json             # 11-bit 0x700-0x7FF and 29-bit 0x18DAxxF1
-  did_sweep.py sweep --bus 1 --tx 0x7e2 --rx 0x7ea --out hcp_charging.jsonl [--dids 0x0000-0xffff]
-  did_sweep.py diff hcp_unplugged.jsonl hcp_charging.jsonl
-  did_sweep.py summary hcp_charging.jsonl
+Run over SSH with openpilot stopped (tmux kill-server), ignition OFF, car awake:
+  export PYTHONPATH=/data/openpilot; cd /data/openpilot; S="python3 -m openpilot.sunnypilot.telemetry.did_sweep"
+  $S discover --bus 1 --out /data/ecus.json            # 11-bit 0x700-0x7FF and 29-bit 0x18DAxxF1
+  $S sweep --bus 1 --tx 0x7e2 --rx 0x7ea --out /data/hcp_charging.jsonl [--dids 0x0000-0xffff]
+  $S diff /data/hcp_unplugged.jsonl /data/hcp_charging.jsonl
+  $S summary /data/hcp_charging.jsonl
 
 Bus 1 is multiplexed to the OBD port (ELM327 safety param 0); bus 0 is the car side of the camera harness.
 """
