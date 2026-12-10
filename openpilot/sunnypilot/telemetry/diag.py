@@ -7,6 +7,9 @@ from collections.abc import Callable
 
 READ_DATA_BY_IDENTIFIER = 0x22
 TESTER_PRESENT = 0x3E
+READ_DTC_INFORMATION = 0x19
+# 0x19 sub-functions allowed: 0x01 count by status mask, 0x02 DTCs by status mask (both + 1 mask byte), 0x0A supported DTCs
+DTC_SUBFUNCTIONS = {0x01: 3, 0x02: 3, 0x0A: 2}
 
 
 class TxBlocked(Exception):
@@ -19,7 +22,8 @@ def is_diag_addr(addr: int) -> bool:
 
 
 def check_tx(addr: int, dat: bytes) -> None:
-  """Raise TxBlocked unless the frame is a padded ISO-TP single frame carrying 0x22 or 0x3E, or a flow-control frame."""
+  """Raise TxBlocked unless the frame is a padded ISO-TP single frame carrying 0x22, 0x3E or a DTC-report 0x19,
+  or a flow-control frame."""
   if not is_diag_addr(addr):
     raise TxBlocked(f"address {addr:#x} not allowed")
   if len(dat) != 8:
@@ -33,6 +37,8 @@ def check_tx(addr: int, dat: bytes) -> None:
   if sid == READ_DATA_BY_IDENTIFIER and n >= 3 and (n - 1) % 2 == 0:
     return
   if sid == TESTER_PRESENT and n == 2 and dat[2] in (0x00, 0x80):
+    return
+  if sid == READ_DTC_INFORMATION and DTC_SUBFUNCTIONS.get(dat[2]) == n:
     return
   raise TxBlocked(f"service {sid:#04x} (len {n}) not allowed")
 

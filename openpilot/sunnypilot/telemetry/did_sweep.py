@@ -17,8 +17,8 @@ import sys
 import time
 from collections import Counter
 
-from opendbc.car.uds import (InvalidServiceIdError, MessageTimeoutError, NegativeResponseError, UdsClient,
-                             _negative_response_codes)
+from opendbc.car.uds import (DTC_REPORT_TYPE, InvalidServiceIdError, MessageTimeoutError, NegativeResponseError,
+                             UdsClient, _negative_response_codes, get_dtc_num_as_str, get_dtc_status_names)
 from openpilot.sunnypilot.telemetry.diag import (READ_DATA_BY_IDENTIFIER, TESTER_PRESENT, ReadOnlyCan, TxBlocked,
                                                  is_response_to)
 
@@ -148,6 +148,33 @@ def sweep(link: PandaLink, bus: int, tx: int, rx: int, dids: list[int], out: str
   summary(out)
 
 
+def fmt_dtc(b: bytes) -> str:
+  c = get_dtc_num_as_str(b).upper()  # e.g. P0A1B00 -> P0A1B-00 (code + failure type byte)
+  return f"{c[:5]}-{c[5:]}"
+
+
+def read_dtcs(link: PandaLink, bus: int, modules: list[tuple[int, int]], timeout: float) -> list[dict]:
+  """Stored/pending DTCs per module via 19 02 FF (report DTCs by status mask, all bits)."""
+  out = []
+  for tx, rx in modules:
+    rec: dict = {"t": round(time.time(), 3), "bus": bus, "tx": hex(tx), "rx": hex(rx)}  # noqa: TID251 wall clock
+    try:
+      data = UdsClient(link.can, tx, rx, bus, timeout=timeout, response_pending_timeout=2).read_dtc_information(
+        DTC_REPORT_TYPE.DTC_BY_STATUS_MASK)
+      rec["dtcs"] = [{"code": fmt_dtc(data[i:i + 3]), "status": data[i + 3],
+                      "flags": get_dtc_status_names(data[i + 3])} for i in range(1, len(data) - 3, 4)]
+    except NegativeResponseError as e:
+      rec["nrc"] = e.error_code
+    except MessageTimeoutError:
+      rec["timeout"] = True
+    except (ValueError, InvalidServiceIdError) as e:
+      rec["error"] = str(e)
+    print(json.dumps(rec), flush=True)
+    out.append(rec)
+    link.sleep(0.1)
+  return out
+
+
 def summary(path: str) -> None:
   recs = {key(r): r for r in load_jsonl(path)}.values()
   counts = Counter("positive" if "data" in r else f"nrc 0x{r['nrc']:02x} {_negative_response_codes.get(r['nrc'], '?')}"
@@ -195,6 +222,11 @@ def main(argv=None) -> None:
   s.add_argument("--rate", type=float, default=20)
   s.add_argument("--timeout", type=float, default=0.2)
   s.add_argument("--max-timeouts", type=int, default=20)
+  dt = sub.add_parser("dtc")
+  dt.add_argument("--bus", type=int, default=1)
+  dt.add_argument("--ecus", required=True, help="JSON from discover (list of {tx, rx})")
+  dt.add_argument("--timeout", type=float, default=0.5)
+  dt.add_argument("--out")
   df = sub.add_parser("diff")
   df.add_argument("a")
   df.add_argument("b")
@@ -217,6 +249,13 @@ def main(argv=None) -> None:
         addrs += [0x18DA00F1 | (i << 8) for i in range(256)]
       found = discover(link, args.bus, addrs, args.probe, args.timeout, args.rate)
       print(json.dumps(found, indent=2))
+      if args.out:
+        with open(args.out, "w") as f:
+          json.dump(found, f, indent=2)
+    elif args.cmd == "dtc":
+      with open(args.ecus) as f:
+        modules = [(int(e["tx"], 16), int(e["rx"], 16)) for e in json.load(f)]
+      found = read_dtcs(link, args.bus, modules, args.timeout)
       if args.out:
         with open(args.out, "w") as f:
           json.dump(found, f, indent=2)

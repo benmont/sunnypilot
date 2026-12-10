@@ -21,6 +21,9 @@ def sf(*b: int) -> bytes:
   (0x742, sf(0x3E, 0x80)),
   (0x18DA42F1, sf(0x22, 0xF1, 0x90)),
   (0x7e2, bytes([0x30, 0, 0, 0, 0, 0, 0, 0])),  # flow control
+  (0x7e2, sf(0x19, 0x01, 0xFF)),  # DTC count by status mask
+  (0x7e2, sf(0x19, 0x02, 0xFF)),  # DTCs by status mask
+  (0x7e2, sf(0x19, 0x0A)),  # supported DTCs
 ])
 def test_guard_allows_read_only(addr, dat):
   check_tx(addr, dat)
@@ -35,6 +38,9 @@ def test_guard_allows_read_only(addr, dat):
   (0x7e2, sf(0x31, 0x01, 0xFF, 0x00)),  # routine control
   (0x7e2, sf(0x11, 0x01)),  # ECU reset
   (0x7e2, sf(0x14, 0xFF, 0xFF, 0xFF)),  # clear DTC
+  (0x7e2, sf(0x19, 0x04, 0x01, 0x02, 0x03, 0xFF)),  # snapshot records: not on the list
+  (0x7e2, sf(0x19, 0x02)),  # missing status mask
+  (0x7e2, sf(0x19, 0x0A, 0x00)),  # wrong length
   (0x7e2, sf(0x22, 0xF1)),  # truncated DID
   (0x7e2, sf(0x3E, 0x01)),  # bad tester present subfunction
   (0x7e2, bytes([0x10, 0x0A, 0x2E, 0xF1, 0x90, 0, 0, 0])),  # first frame
@@ -397,3 +403,31 @@ def test_parse_dids():
   import argparse
   with pytest.raises(argparse.ArgumentTypeError):
     parse_dids("0x10000")
+
+
+def test_read_dtcs_multiframe():
+  from openpilot.sunnypilot.telemetry import did_sweep
+  sent, rx = [], []
+
+  def send(a, d, b):
+    sent.append(d)
+    if d[1] == 0x19:
+      rx.append((0x7ea, bytes([0x10, 0x0B, 0x59, 0x02, 0xFF, 0x0A, 0x1B, 0x00]), 1))
+    elif d[0] == 0x30:
+      rx.append((0x7ea, bytes([0x21, 0x2F, 0x41, 0x23, 0x45, 0x08, 0, 0]), 1))
+
+  def recv():
+    out = rx[:]
+    rx.clear()
+    return out
+
+  class Link:
+    can = ReadOnlyCan(send, recv)
+
+    def sleep(self, s):
+      pass
+
+  r = did_sweep.read_dtcs(Link(), 1, [(0x7e2, 0x7ea)], 0.5)
+  assert [d["code"] for d in r[0]["dtcs"]] == ["P0A1B-00", "C0123-45"]
+  assert r[0]["dtcs"][1]["flags"] == ["CONFIRMED_DTC"]
+  assert sent[0][:4] == bytes([3, 0x19, 0x02, 0xFF]) and sent[1][0] == 0x30
