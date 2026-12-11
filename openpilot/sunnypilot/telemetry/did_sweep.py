@@ -44,9 +44,14 @@ def parse_dids(s: str) -> list[int]:
   return sorted(out)
 
 
+class BusAsleep(Exception):
+  pass
+
+
 class PandaLink:
   """Owns the panda while openpilot is stopped: ELM327 with OBD multiplexing, power save off, heartbeats."""
-  def __init__(self):
+  def __init__(self, listen_s: float = 0.0):
+    """listen_s > 0: first listen on bus 0 (powered even in power save) and refuse to transmit if it is silent."""
     try:
       subprocess.check_output(["pidof", "pandad"])
       sys.exit("pandad is running, stop openpilot first (aborted)")
@@ -60,10 +65,21 @@ class PandaLink:
     if self.ignition():
       sys.exit("ignition is on, aborted")
     self.panda.send_heartbeat(engaged=False)
+    if listen_s > 0 and not self.bus0_active(listen_s):
+      raise BusAsleep("no traffic on bus 0: car asleep, nothing sent")
     self.panda.set_safety_mode(self.Safety.elm327, 0)
     self.panda.set_power_save(0)
     self.last_hb = time.monotonic()
     self.can = ReadOnlyCan(lambda a, d, b: self.panda.can_send(a, d, b), self.panda.can_recv, self.tx_allowed)
+
+  def bus0_active(self, listen_s: float) -> bool:
+    self.panda.can_recv()  # drop frames buffered before we looked
+    end = time.monotonic() + listen_s
+    while time.monotonic() < end:
+      if any(src == 0 for _, _, src in self.panda.can_recv()):
+        return True
+      time.sleep(0.05)
+    return False
 
   def ignition(self) -> bool:
     h = self.panda.health()
