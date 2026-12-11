@@ -1,5 +1,9 @@
 # Offroad telemetry (fork feature)
 
+> **Not in use (2026-12-11).** The van runs stock openpilot, and the snapshot is taken by the NAS-triggered scripts
+> `arrive.py`, `arrive.sh` and `tpms.py` in this folder instead. They're described in `nas-knowledge/tools/pacifica-arrival/README.md`.
+> The `telemetryd` daemon below, and its pandad/params/manager hooks, are kept in case the device moves to this fork.
+
 When you park at home, `telemetryd` takes one snapshot of PHEV values from the car over UDS and publishes it to Home
 Assistant over MQTT. "At home" means the MQTT broker is reachable: away from home it never transmits. While the car is on
 it does nothing, and openpilot behaves as upstream.
